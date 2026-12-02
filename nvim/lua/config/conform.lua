@@ -11,6 +11,7 @@ require("conform").setup({
     markdown = { "prettier" },
     css = { "prettier" },
     javascript = { "prettier" },
+    html = { "prettier" },
   },
   -- Disable with a global or buffer-local variable
   format_on_save = function(bufnr)

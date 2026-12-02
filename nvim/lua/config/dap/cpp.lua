@@ -1,0 +1,846 @@
+local dap = require("dap")
+
+dap.adapters.gdb = {
+  type = "executable",
+  command = "gdb",
+  args = { "--interpreter=dap", "--eval-command", "set print pretty on" },
+}
+
+-- local unpack = table.unpack or unpack
+-- local run_cache = setmetatable({}, { __mode = "k" })
+--
+-- local function norm_path(path)
+--   if not path or path == "" then
+--     return nil
+--   end
+--   return vim.uv.fs_realpath(path) or vim.fs.normalize(path)
+-- end
+--
+-- local function escape_ctest_regex(str)
+--   return (str:gsub("([\\.%+%*%?%(%)%[%]%{%}%^%$%|])", "\\%1"))
+-- end
+--
+-- local function run_cmd(cmd, cwd)
+--   local res = vim.system(cmd, { cwd = cwd, text = true }):wait()
+--   return {
+--     code = res.code or -1,
+--     stdout = res.stdout or "",
+--     stderr = res.stderr or "",
+--   }
+-- end
+--
+-- local function read_json(path)
+--   local f = io.open(path, "r")
+--   if not f then
+--     return nil
+--   end
+--   local raw = f:read("*a")
+--   f:close()
+--   local ok, data = pcall(vim.json.decode, raw)
+--   if not ok or type(data) ~= "table" then
+--     return nil
+--   end
+--   return data
+-- end
+--
+-- local function select_sync(items, opts)
+--   if #items == 0 then
+--     return nil
+--   end
+--   if #items == 1 then
+--     return items[1]
+--   end
+--
+--   local co = coroutine.running()
+--   if co then
+--     local yielded = false
+--     local done = false
+--     local picked = nil
+--     vim.ui.select(items, opts, function(choice)
+--       picked = choice
+--       done = true
+--       if yielded then
+--         coroutine.resume(co, choice)
+--       end
+--     end)
+--     if not done then
+--       yielded = true
+--       picked = coroutine.yield()
+--     end
+--     return picked
+--   end
+--
+--   local lines = { opts and opts.prompt or "Select:" }
+--   local fmt = opts and opts.format_item or tostring
+--   for i, item in ipairs(items) do
+--     table.insert(lines, string.format("%d: %s", i, fmt(item)))
+--   end
+--   local idx = vim.fn.inputlist(lines)
+--   if idx >= 1 and idx <= #items then
+--     return items[idx]
+--   end
+--   return nil
+-- end
+--
+-- local function find_project_root(buf_path)
+--   local start = (buf_path and buf_path ~= "") and buf_path or vim.fn.getcwd()
+--   return vim.fs.root(start, { "CMakeLists.txt", "CMakePresets.json", ".git" })
+--     or vim.fn.getcwd()
+-- end
+--
+-- local function has_ctest_dir(dir)
+--   return vim.uv.fs_stat(dir .. "/CTestTestfile.cmake") ~= nil
+--     or (
+--       vim.uv.fs_stat(dir .. "/CMakeCache.txt") ~= nil
+--       and vim.uv.fs_stat(dir .. "/build.ninja") ~= nil
+--     )
+-- end
+--
+-- local function detect_build_dirs(root)
+--   local candidates = {
+--     root .. "/build",
+--     root .. "/out/build",
+--   }
+--   local globs = {
+--     root .. "/build/*",
+--     root .. "/out/build/*",
+--     root .. "/cmake-build-*",
+--   }
+--   for _, pattern in ipairs(globs) do
+--     for _, path in ipairs(vim.fn.glob(pattern, false, true)) do
+--       table.insert(candidates, path)
+--     end
+--   end
+--
+--   local seen = {}
+--   local dirs = {}
+--   for _, dir in ipairs(candidates) do
+--     if vim.fn.isdirectory(dir) == 1 and has_ctest_dir(dir) then
+--       local real = norm_path(dir)
+--       if real and not seen[real] then
+--         seen[real] = true
+--         table.insert(dirs, real)
+--       end
+--     end
+--   end
+--   return dirs
+-- end
+--
+-- local function pick_build_dir(root)
+--   local dirs = detect_build_dirs(root)
+--   if #dirs == 1 then
+--     return dirs[1]
+--   elseif #dirs > 1 then
+--     return select_sync(dirs, {
+--       prompt = "Select CMake build dir (--test-dir):",
+--     })
+--   end
+--
+--   local entered = vim.fn.input(
+--     "CTest build dir (--test-dir): ",
+--     root .. "/build",
+--     "dir"
+--   )
+--   if entered == "" then
+--     return nil
+--   end
+--   return norm_path(entered)
+-- end
+--
+-- local function resolve_via_file_api(build_dir, abs_src)
+--   if not abs_src then
+--     return {}
+--   end
+--   local reply_dir = build_dir .. "/.cmake/api/v1/reply"
+--   local indices = vim.fn.glob(reply_dir .. "/index-*.json", false, true)
+--   if #indices == 0 then
+--     return {}
+--   end
+--   table.sort(indices)
+--   local index = read_json(indices[#indices])
+--   if not index then
+--     return {}
+--   end
+--
+--   local cm_file = index.reply
+--     and index.reply["codemodel-v2"]
+--     and index.reply["codemodel-v2"].jsonFile
+--   if not cm_file and type(index.objects) == "table" then
+--     for _, obj in ipairs(index.objects) do
+--       if obj.kind == "codemodel" then
+--         cm_file = obj.jsonFile
+--         break
+--       end
+--     end
+--   end
+--   if not cm_file then
+--     return {}
+--   end
+--
+--   local codemodel = read_json(reply_dir .. "/" .. cm_file)
+--   if not codemodel or type(codemodel.configurations) ~= "table" then
+--     return {}
+--   end
+--
+--   local src_root = (codemodel.paths and codemodel.paths.source) or build_dir
+--   local bld_root = (codemodel.paths and codemodel.paths.build) or build_dir
+--   local matches = {}
+--   local seen_exe = {}
+--
+--   for _, cfg in ipairs(codemodel.configurations) do
+--     for _, tref in ipairs(cfg.targets or {}) do
+--       local tgt = read_json(reply_dir .. "/" .. tref.jsonFile)
+--       if
+--         tgt
+--         and tgt.type == "EXECUTABLE"
+--         and tgt.artifacts
+--         and tgt.artifacts[1]
+--         and tgt.artifacts[1].path
+--       then
+--         for _, src in ipairs(tgt.sources or {}) do
+--           local spath = src.path
+--           if spath and not spath:match("^/") then
+--             spath = src_root .. "/" .. spath
+--           end
+--           if norm_path(spath) == abs_src then
+--             local exe = norm_path(bld_root .. "/" .. tgt.artifacts[1].path)
+--             if exe and not seen_exe[exe] then
+--               seen_exe[exe] = true
+--               table.insert(matches, { target = tgt.name, exe = exe })
+--             end
+--             break
+--           end
+--         end
+--       end
+--     end
+--   end
+--   return matches
+-- end
+--
+-- local function parse_ninja_outputs(stdout)
+--   local outputs = {}
+--   local in_outputs = false
+--   for line in stdout:gmatch("[^\r\n]+") do
+--     if line:match("^%s%soutputs:%s*$") then
+--       in_outputs = true
+--     elseif in_outputs then
+--       local out = line:match("^%s%s%s%s(.+)$")
+--       if out then
+--         table.insert(outputs, vim.trim(out))
+--       else
+--         in_outputs = false
+--       end
+--     end
+--   end
+--   return outputs
+-- end
+--
+-- local function is_intermediate_artifact(path)
+--   if path:match("^CMakeFiles/") or path:match("/CMakeFiles/") then
+--     return true
+--   end
+--   local ext = path:match("%.([^./]+)$")
+--   if not ext then
+--     return false
+--   end
+--   local skip = {
+--     o = true,
+--     obj = true,
+--     a = true,
+--     lib = true,
+--     so = true,
+--     dylib = true,
+--     dll = true,
+--     pcm = true,
+--     ifc = true,
+--     d = true,
+--     mod = true,
+--   }
+--   return skip[ext] == true
+-- end
+--
+-- local function resolve_via_ninja(build_dir, abs_src, raw_buf_path)
+--   if not abs_src or vim.uv.fs_stat(build_dir .. "/build.ninja") == nil then
+--     return {}
+--   end
+--
+--   local start_node = abs_src
+--   local probe = run_cmd({ "ninja", "-C", build_dir, "-t", "query", abs_src })
+--   if probe.code ~= 0 and raw_buf_path and raw_buf_path ~= "" then
+--     local rel = vim.fs.normalize(raw_buf_path)
+--     if rel ~= abs_src then
+--       local rel_probe =
+--         run_cmd({ "ninja", "-C", build_dir, "-t", "query", rel })
+--       if rel_probe.code == 0 then
+--         start_node = rel
+--       end
+--     end
+--   end
+--
+--   local queue = { { node = start_node, depth = 0, target = nil } }
+--   local visited = { [start_node] = true }
+--   local matches = {}
+--   local seen_exe = {}
+--
+--   while #queue > 0 do
+--     local cur = table.remove(queue, 1)
+--     if cur.depth < 4 then
+--       local res = run_cmd({ "ninja", "-C", build_dir, "-t", "query", cur.node })
+--       if res.code == 0 then
+--         for _, out in ipairs(parse_ninja_outputs(res.stdout)) do
+--           local tgt = cur.target or out:match("CMakeFiles/([^/]+)%.dir/")
+--           if is_intermediate_artifact(out) then
+--             if not visited[out] then
+--               visited[out] = true
+--               table.insert(queue, {
+--                 node = out,
+--                 depth = cur.depth + 1,
+--                 target = tgt,
+--               })
+--             end
+--           else
+--             local exe = norm_path(build_dir .. "/" .. out)
+--             if exe and not seen_exe[exe] then
+--               seen_exe[exe] = true
+--               table.insert(matches, {
+--                 target = tgt or vim.fn.fnamemodify(out, ":t:r"),
+--                 exe = exe,
+--               })
+--             end
+--           end
+--         end
+--       end
+--     end
+--   end
+--   return matches
+-- end
+--
+-- local function get_ctest_tests(build_dir)
+--   local res = run_cmd({
+--     "ctest",
+--     "--test-dir",
+--     build_dir,
+--     "--show-only=json-v1",
+--   })
+--   if res.code ~= 0 then
+--     return {}
+--   end
+--   local ok, data = pcall(vim.json.decode, res.stdout)
+--   if not ok or type(data) ~= "table" or type(data.tests) ~= "table" then
+--     return {}
+--   end
+--
+--   local tests = {}
+--   for _, t in ipairs(data.tests) do
+--     if type(t.command) == "table" and t.command[1] then
+--       local cwd = build_dir
+--       for _, prop in ipairs(t.properties or {}) do
+--         if prop.name == "WORKING_DIRECTORY" and prop.value then
+--           cwd = prop.value
+--           break
+--         end
+--       end
+--       table.insert(tests, {
+--         name = t.name,
+--         exe = norm_path(t.command[1]),
+--         args = { unpack(t.command, 2) },
+--         cwd = cwd,
+--       })
+--     end
+--   end
+--   return tests
+-- end
+--
+-- local function match_tests_for_file(build_dir, buf_path, tests)
+--   local abs_src = norm_path(buf_path)
+--   local targets = resolve_via_file_api(build_dir, abs_src)
+--   if #targets == 0 then
+--     targets = resolve_via_ninja(build_dir, abs_src, buf_path)
+--   end
+--
+--   local exe_map = {}
+--   for _, item in ipairs(targets) do
+--     if item.exe then
+--       exe_map[item.exe] = item.target
+--     end
+--   end
+--
+--   local matched = {}
+--   for _, t in ipairs(tests) do
+--     if t.exe and exe_map[t.exe] then
+--       table.insert(matched, {
+--         name = t.name,
+--         exe = t.exe,
+--         args = t.args,
+--         cwd = t.cwd,
+--         target = exe_map[t.exe],
+--       })
+--     end
+--   end
+--
+--   if #matched == 0 and buf_path ~= "" then
+--     local stem = vim.fn.fnamemodify(buf_path, ":t:r"):lower()
+--     for _, t in ipairs(tests) do
+--       local exe_stem = t.exe
+--         and vim.fn.fnamemodify(t.exe, ":t:r"):lower()
+--         or ""
+--       if t.name:lower():find(stem, 1, true) or exe_stem == stem then
+--         table.insert(matched, t)
+--       end
+--     end
+--   end
+--
+--   return matched, targets
+-- end
+--
+-- local function collect_build_targets(tests, resolved_targets)
+--   local seen = {}
+--   local names = {}
+--   for _, t in ipairs(tests or {}) do
+--     if t.target and not seen[t.target] then
+--       seen[t.target] = true
+--       table.insert(names, t.target)
+--     end
+--   end
+--   for _, t in ipairs(resolved_targets or {}) do
+--     if t.target and not seen[t.target] then
+--       seen[t.target] = true
+--       table.insert(names, t.target)
+--     end
+--   end
+--   return names
+-- end
+--
+-- local function build_targets(build_dir, target_names)
+--   local cmd = { "cmake", "--build", build_dir }
+--   if #target_names > 0 then
+--     table.insert(cmd, "--target")
+--     for _, name in ipairs(target_names) do
+--       table.insert(cmd, name)
+--     end
+--   end
+--
+--   local res = run_cmd(cmd)
+--   if res.code ~= 0 then
+--     local msg = res.stderr ~= "" and res.stderr or res.stdout
+--     vim.notify(
+--       "CMake build failed:\n" .. msg:sub(-800),
+--       vim.log.levels.ERROR
+--     )
+--     return false
+--   end
+--   return true
+-- end
+--
+-- local function start_ctest_term(build_dir, regex)
+--   local cmd = {
+--     "ctest",
+--     "--test-dir",
+--     build_dir,
+--     "--output-on-failure",
+--     "-R",
+--     regex,
+--   }
+--   local win_id = vim.api.nvim_get_current_win()
+--   local buf_id = vim.api.nvim_get_current_buf()
+--   local term_buf = vim.api.nvim_create_buf(true, false)
+--   vim.api.nvim_set_current_buf(term_buf)
+--
+--   local job_id
+--   if vim.fn.has("nvim-0.11") == 1 then
+--     job_id = vim.fn.jobstart(cmd, { term = true })
+--   else
+--     job_id = vim.fn.termopen(cmd)
+--   end
+--
+--   if vim.api.nvim_win_is_valid(win_id) then
+--     vim.api.nvim_set_current_win(win_id)
+--   end
+--   if vim.api.nvim_buf_is_valid(buf_id) then
+--     vim.api.nvim_set_current_buf(buf_id)
+--   end
+--   return job_id
+-- end
+--
+-- local function get_descendant_pids(root_pid)
+--   local res = run_cmd({ "ps", "-eo", "pid=,ppid=" })
+--   if res.code ~= 0 then
+--     return {}
+--   end
+--
+--   local children = {}
+--   for line in res.stdout:gmatch("[^\r\n]+") do
+--     local pid_s, ppid_s = line:match("^%s*(%d+)%s+(%d+)")
+--     if pid_s and ppid_s then
+--       local pid = tonumber(pid_s)
+--       local ppid = tonumber(ppid_s)
+--       children[ppid] = children[ppid] or {}
+--       table.insert(children[ppid], pid)
+--     end
+--   end
+--
+--   local result = {}
+--   local queue = { root_pid }
+--   local seen = { [root_pid] = true }
+--   while #queue > 0 do
+--     local cur = table.remove(queue, 1)
+--     for _, child in ipairs(children[cur] or {}) do
+--       if not seen[child] then
+--         seen[child] = true
+--         table.insert(result, child)
+--         table.insert(queue, child)
+--       end
+--     end
+--   end
+--   return result
+-- end
+--
+-- local function wait_for_ctest_child(job_id, ctest_pid, expected_exes)
+--   local exe_set = {}
+--   for _, exe in ipairs(expected_exes) do
+--     if exe then
+--       exe_set[exe] = true
+--     end
+--   end
+--
+--   for attempt = 1, 100 do
+--     local status = vim.fn.jobwait({ job_id }, 0)[1]
+--     if status ~= -1 then
+--       return nil, status
+--     end
+--
+--     local descendants = get_descendant_pids(ctest_pid)
+--     for _, pid in ipairs(descendants) do
+--       local exe = norm_path(vim.uv.fs_readlink("/proc/" .. pid .. "/exe"))
+--       if exe and exe_set[exe] then
+--         return pid, nil, exe
+--       end
+--     end
+--
+--     if attempt >= 10 and #descendants > 0 then
+--       local pid = descendants[#descendants]
+--       local exe = norm_path(vim.uv.fs_readlink("/proc/" .. pid .. "/exe"))
+--       return pid, nil, exe
+--     end
+--
+--     vim.uv.sleep(50)
+--   end
+--   return nil, nil
+-- end
+--
+-- local function build_ctest_regex(tests)
+--   if #tests == 1 then
+--     return "^" .. escape_ctest_regex(tests[1].name) .. "$"
+--   end
+--   local parts = {}
+--   for _, t in ipairs(tests) do
+--     table.insert(parts, escape_ctest_regex(t.name))
+--   end
+--   return "^(" .. table.concat(parts, "|") .. ")$"
+-- end
+--
+-- local function select_tests_for_attach(matched, all_tests)
+--   local pool = #matched > 0 and matched or all_tests
+--   if #pool == 0 then
+--     return nil
+--   end
+--   if #pool == 1 then
+--     return { pool[1] }
+--   end
+--
+--   local choices = {
+--     { label = string.format("All matching tests (%d)", #pool), all = true },
+--   }
+--   for _, t in ipairs(pool) do
+--     table.insert(choices, { label = t.name, test = t })
+--   end
+--
+--   local picked = select_sync(choices, {
+--     prompt = "Select CTest target(s) to run & attach:",
+--     format_item = function(item)
+--       return item.label
+--     end,
+--   })
+--   if not picked then
+--     return nil
+--   end
+--   if picked.all then
+--     return pool
+--   end
+--   return { picked.test }
+-- end
+--
+-- local function select_test_for_launch(
+--   matched,
+--   resolved_targets,
+--   all_tests,
+--   bdir
+-- )
+--   if #matched == 1 then
+--     return matched[1]
+--   end
+--
+--   local choices = {}
+--   local seen_exe = {}
+--   for _, rt in ipairs(resolved_targets) do
+--     if rt.exe and not seen_exe[rt.exe] then
+--       seen_exe[rt.exe] = true
+--       table.insert(choices, {
+--         label = "Run executable directly: " .. rt.target,
+--         test = {
+--           name = rt.target,
+--           exe = rt.exe,
+--           args = {},
+--           cwd = bdir,
+--           target = rt.target,
+--         },
+--       })
+--     end
+--   end
+--
+--   local pool = #matched > 0 and matched or all_tests
+--   for _, t in ipairs(pool) do
+--     local suffix = (#t.args > 0) and (" (" .. table.concat(t.args, " ") .. ")")
+--       or ""
+--     table.insert(choices, {
+--       label = t.name .. suffix,
+--       test = t,
+--     })
+--   end
+--
+--   if #choices == 0 then
+--     return nil
+--   end
+--   if #choices == 1 then
+--     return choices[1].test
+--   end
+--
+--   local picked = select_sync(choices, {
+--     prompt = "Select CTest target to launch:",
+--     format_item = function(item)
+--       return item.label
+--     end,
+--   })
+--   return picked and picked.test or nil
+-- end
+--
+-- local function with_run_cache(resolver)
+--   local co = coroutine.running()
+--   if co and run_cache[co] then
+--     return run_cache[co]
+--   end
+--   local res = resolver()
+--   if co then
+--     run_cache[co] = res
+--   end
+--   return res
+-- end
+--
+-- local function prepare_ctest_context()
+--   local buf_path = vim.api.nvim_buf_get_name(0)
+--   local root = find_project_root(buf_path)
+--   local build_dir = pick_build_dir(root)
+--   if not build_dir then
+--     return nil
+--   end
+--   local all_tests = get_ctest_tests(build_dir)
+--   local matched, resolved_targets =
+--     match_tests_for_file(build_dir, buf_path, all_tests)
+--   return {
+--     build_dir = build_dir,
+--     all_tests = all_tests,
+--     matched = matched,
+--     resolved_targets = resolved_targets,
+--   }
+-- end
+--
+-- local function resolve_attach_session()
+--   return with_run_cache(function()
+--     local ctx = prepare_ctest_context()
+--     if not ctx then
+--       return { abort = true }
+--     end
+--
+--     local selected = select_tests_for_attach(ctx.matched, ctx.all_tests)
+--     if not selected or #selected == 0 then
+--       vim.notify(
+--         "No CTest targets found in " .. ctx.build_dir,
+--         vim.log.levels.WARN
+--       )
+--       return { abort = true }
+--     end
+--
+--     local target_names =
+--       collect_build_targets(selected, ctx.resolved_targets)
+--     if not build_targets(ctx.build_dir, target_names) then
+--       return { abort = true }
+--     end
+--
+--     local regex = build_ctest_regex(selected)
+--     local job_id = start_ctest_term(ctx.build_dir, regex)
+--     if not job_id or job_id <= 0 then
+--       vim.notify("Failed to start ctest process", vim.log.levels.ERROR)
+--       return { abort = true }
+--     end
+--
+--     local ctest_pid = vim.fn.jobpid(job_id)
+--     local exes = {}
+--     for _, t in ipairs(selected) do
+--       table.insert(exes, t.exe)
+--     end
+--
+--     local child_pid, exit_code, child_exe =
+--       wait_for_ctest_child(job_id, ctest_pid, exes)
+--     if not child_pid then
+--       local reason = exit_code ~= nil
+--           and string.format("exited early with code %d", exit_code)
+--         or "did not spawn a test child in time"
+--       vim.notify(
+--         "CTest "
+--           .. reason
+--           .. " before debugger could attach. "
+--           .. "Use 'CTest: build & launch current test' or pause in test.",
+--         vim.log.levels.WARN
+--       )
+--       return { abort = true }
+--     end
+--
+--     return {
+--       pid = child_pid,
+--       program = child_exe or selected[1].exe,
+--       cwd = selected[1].cwd or ctx.build_dir,
+--     }
+--   end)
+-- end
+--
+-- local function resolve_launch_session()
+--   return with_run_cache(function()
+--     local ctx = prepare_ctest_context()
+--     if not ctx then
+--       return { abort = true }
+--     end
+--
+--     local chosen = select_test_for_launch(
+--       ctx.matched,
+--       ctx.resolved_targets,
+--       ctx.all_tests,
+--       ctx.build_dir
+--     )
+--     if not chosen or not chosen.exe then
+--       vim.notify(
+--         "No CTest executable found for current file",
+--         vim.log.levels.WARN
+--       )
+--       return { abort = true }
+--     end
+--
+--     local target_names =
+--       collect_build_targets({ chosen }, ctx.resolved_targets)
+--     if not build_targets(ctx.build_dir, target_names) then
+--       return { abort = true }
+--     end
+--
+--     return {
+--       program = chosen.exe,
+--       args = chosen.args or {},
+--       cwd = chosen.cwd or ctx.build_dir,
+--     }
+--   end)
+-- end
+--
+-- local function field_getter(resolver, field)
+--   return function()
+--     local res = resolver()
+--     return res.abort and dap.ABORT or res[field]
+--   end
+-- end
+
+local ctest_configs = {
+  -- {
+  --   name = "CTest: run current test & attach",
+  --   type = "gdb",
+  --   request = "attach",
+  --   program = field_getter(resolve_attach_session, "program"),
+  --   pid = field_getter(resolve_attach_session, "pid"),
+  --   cwd = field_getter(resolve_attach_session, "cwd"),
+  -- },
+  -- {
+  --   name = "CTest: build & launch current test",
+  --   type = "gdb",
+  --   request = "launch",
+  --   program = field_getter(resolve_launch_session, "program"),
+  --   args = field_getter(resolve_launch_session, "args"),
+  --   cwd = field_getter(resolve_launch_session, "cwd"),
+  --   stopAtBeginningOfMainSubprogram = false,
+  -- },
+  {
+    name = "Launch",
+    type = "gdb",
+    request = "launch",
+    program = function()
+      return vim.fn.input(
+        "Path to executable: ",
+        vim.fn.getcwd() .. "/",
+        "file"
+      )
+    end,
+    args = {},
+    cwd = "${workspaceFolder}",
+    stopAtBeginningOfMainSubprogram = false,
+  },
+}
+
+local base_configs = {
+  {
+    name = "Launch",
+    type = "gdb",
+    request = "launch",
+    program = function()
+      return vim.fn.input(
+        "Path to executable: ",
+        vim.fn.getcwd() .. "/",
+        "file"
+      )
+    end,
+    args = {},
+    cwd = "${workspaceFolder}",
+    stopAtBeginningOfMainSubprogram = false,
+  },
+  {
+    name = "Select and attach to process",
+    type = "gdb",
+    request = "attach",
+    program = function()
+      return vim.fn.input(
+        "Path to executable: ",
+        vim.fn.getcwd() .. "/",
+        "file"
+      )
+    end,
+    pid = function()
+      local name = vim.fn.input("Executable name (filter): ")
+      return require("dap.utils").pick_process({ filter = name })
+    end,
+    cwd = "${workspaceFolder}",
+  },
+  {
+    name = "Attach to gdbserver :1234",
+    type = "gdb",
+    request = "attach",
+    target = "localhost:1234",
+    program = function()
+      return vim.fn.input(
+        "Path to executable: ",
+        vim.fn.getcwd() .. "/",
+        "file"
+      )
+    end,
+    cwd = "${workspaceFolder}",
+  },
+}
+
+dap.configurations.c =
+  vim.list_extend(vim.deepcopy(ctest_configs), vim.deepcopy(base_configs))
+dap.configurations.cpp =
+  vim.list_extend(vim.deepcopy(ctest_configs), vim.deepcopy(base_configs))
+dap.configurations.rust = vim.deepcopy(base_configs)

@@ -1,0 +1,23 @@
+" Vim compiler file
+" Compiler: Compile with verilator
+
+let current_compiler = "cmake-under-build"
+
+if exists(":CompilerSet") != 2		" older Vim always used :setlocal
+  command -nargs=* CompilerSet setlocal <args>
+endif
+
+CompilerSet makeprg=cmake\ --build\ build/;\ ctest\ --test-dir\ build/\ --output-on-failure\ >/tmp/make.txt
+
+" Trace back error
+CompilerSet errorformat=
+      \%E%f:%l:\ Failure,
+      \%C%m,
+      \%E%f(%l):\ error:\ in\ \"%o\":\ %m,
+      \%f:%l:%c:\ %trror:\ %m,
+      \%f:%l:%c:\ %tarning:\ %m,
+      \%f:%l:\ %trror:\ %m,
+      \%f:%l:\ %tarning:\ %m,
+      \%f:%l:\ %m,
+      \%-G%.%#
+
