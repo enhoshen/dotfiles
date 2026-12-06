@@ -26,6 +26,7 @@ return {
       { "<Leader>p", group = "Paste", mode = { "n", "i", "v" } },
       { "<Leader>]", group = "Navigate Next", mode = { "n", "i", "v" } },
       { "<Leader>[", group = "Navigate Prev", mode = { "n", "i", "v" } },
+      { "<Leader>F", group = "Flash.nvim navigator", mode = { "n", "i", "v" } },
     },
   },
 }

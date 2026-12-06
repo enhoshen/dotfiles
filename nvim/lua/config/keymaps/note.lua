@@ -16,3 +16,5 @@ add_note("<leader>ft for floating terminal(lazygit)")
 add_note(
   "<a-w> to cycle windows in a Snacks picker, then ? for help. <c-q> to send items to quickfix"
 )
+add_note("<c-s> Toggle flash.nvim search mode while seraching")
+add_note("s/S to search with flash.nvim")
