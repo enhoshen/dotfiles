@@ -21,7 +21,7 @@ md-png-compress() {
 get-images-from-md() {
   # get image links from markdown file $1
   MD=$(basename $1)
-  for i in $(grep -o --regexp="images/.*\.webp" ${MD}); do echo $i; done
+  for i in $(grep -o -E --regexp="images/.*\.(webp|png)" ${MD}); do echo $i; done
 }
 mv-images-from-md() {
   # $1: path of a markdown file *.md
