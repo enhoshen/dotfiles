@@ -7,7 +7,8 @@ if exists(":CompilerSet") != 2		" older Vim always used :setlocal
   command -nargs=* CompilerSet setlocal <args>
 endif
 
-CompilerSet makeprg=cmake\ --build\ build/;\ ctest\ --test-dir\ build/\ --output-on-failure\ >/tmp/make.txt
+" CompilerSet makeprg=cmake\ --build\ build/\ >/tmp/make.txt\ &&\ ctest\ --test-dir\ build/\ --output-on-failure\ >>/tmp/make.txt
+let &l:makeprg = '{ cmake --build build/ && ctest --test-dir build/ --output-on-failure; } 2>&1 \| tee /tmp/make.txt'
 
 " Trace back error
 CompilerSet errorformat=
@@ -20,4 +21,4 @@ CompilerSet errorformat=
       \%f:%l:\ %tarning:\ %m,
       \%f:%l:\ %m,
       \%-G%.%#
-
+ 
